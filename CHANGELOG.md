@@ -3,6 +3,14 @@
 All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.3] - 2026-08-09
+
+### Fixed
+- Adapt contact pagination at SnappyMail's final JSON transport layer so page-link
+  requests reliably send the selected `Offset` and `Limit` in every popup lifecycle.
+- Feed the untouched native paginator an equivalent page count, avoiding timing
+  dependencies on already-bound Knockout view-model properties.
+
 ## [1.2] - 2026-08-09
 
 ### Fixed

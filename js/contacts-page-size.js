@@ -1,4 +1,4 @@
-((rl, ko) => {
+((rl) => {
 	'use strict';
 
 	const
@@ -8,14 +8,18 @@
 		CORE_PAGE_SIZE = 50,
 		DEFAULT_PAGE_SIZE = 50,
 		PAGE_SIZES = Object.freeze([25, 50, 100, 250, 500, 1000]),
-		enhancedViews = new WeakSet();
+		preparedViews = new WeakSet();
 
-	if (!rl || !ko) {
-		console.warn('Contacts Page Size: SnappyMail frontend API is unavailable');
+	if (!rl || 'function' !== typeof rl.fetchJSON) {
+		console.warn('Contacts Page Size: SnappyMail JSON transport is unavailable');
 		return;
 	}
 
-	let warned = false;
+	let selectedPageSize = DEFAULT_PAGE_SIZE,
+		actualContactsCount = 0,
+		contactsView = null,
+		warned = false;
+
 	const warn = message => {
 		if (!warned) {
 			warned = true;
@@ -28,158 +32,91 @@
 		return PAGE_SIZES.includes(value) ? value : DEFAULT_PAGE_SIZE;
 	};
 
-	const enhanceView = view => {
-		if (enhancedViews.has(view)) {
-			return true;
+	// Remote/User/Fetch adds Action before it calls this transport. Adapt the
+	// final request payload here so every core path (open, reopen, search and page
+	// click) uses the selected size without replacing a view-model method.
+	const coreFetchJSON = rl.fetchJSON;
+	rl.fetchJSON = function (url, fetchOptions, parameters) {
+		const action = parameters?.Action;
+
+		if (ACTION === action) {
+			const requestPageSize = selectedPageSize,
+				coreOffset = Math.max(0, Number(parameters.Offset) || 0),
+				pageIndex = Math.floor(coreOffset / CORE_PAGE_SIZE),
+				adaptedParameters = Object.assign({}, parameters, {
+					Offset: pageIndex * requestPageSize,
+					Limit: requestPageSize
+				});
+
+			return coreFetchJSON.call(this, url, fetchOptions, adaptedParameters)
+				.then(data => {
+					if (ACTION === data?.Action && data.Result) {
+						actualContactsCount = Math.max(0, Number(data.Result.Count) || 0);
+						data = Object.assign({}, data, {
+							Result: Object.assign({}, data.Result, {
+								// Core divides Count by 50. Supply an equivalent count
+								// that represents the correct number of selected-size pages.
+								Count: Math.ceil(actualContactsCount / requestPageSize)
+									* CORE_PAGE_SIZE
+							})
+						});
+					}
+					return data;
+				});
 		}
 
-		const remote = rl.app?.Remote;
+		if (DELETE_ACTION === action) {
+			const deletedCount = String(parameters?.uids || '')
+				.split(',')
+				.filter(Boolean).length;
+
+			return coreFetchJSON.call(this, url, fetchOptions, parameters)
+				.then(data => {
+					if (data?.Result && deletedCount && contactsView) {
+						actualContactsCount = Math.max(0, actualContactsCount - deletedCount);
+						const remainingPages = Math.max(1,
+							Math.ceil(actualContactsCount / selectedPageSize));
+						// Core subtracts deletedCount before dividing by 50.
+						contactsView.contactsCount(
+							remainingPages * CORE_PAGE_SIZE + deletedCount
+						);
+					}
+					return data;
+				});
+		}
+
+		return coreFetchJSON.call(this, url, fetchOptions, parameters);
+	};
+
+	const prepareView = view => {
+		if (preparedViews.has(view)) {
+			return true;
+		}
 		if (
 			TEMPLATE_ID !== view?.viewModelTemplateID
 			|| 'function' !== typeof view.reloadContactList
 			|| 'function' !== typeof view.contactsPage
 			|| 'function' !== typeof view.contactsCount
 			|| 'function' !== typeof view.search
-			|| 'function' !== typeof view.modalVisible
-			|| 'function' !== typeof remote?.request
 		) {
 			return false;
 		}
 
-		enhancedViews.add(view);
-		view.contactsPageSize = ko.observable(DEFAULT_PAGE_SIZE);
+		preparedViews.add(view);
+		contactsView = view;
 
-		// Preserve the paginator computed that SnappyMail's template is already
-		// bound to. Its page-count formula divides contactsCount() by the native
-		// 50, so expose an equivalent scaled count instead of replacing the
-		// computed after Knockout may already have captured it.
-		const actualContactsCount = view.contactsCount;
-		view.contactsCount = ko.pureComputed({
-			read: () => actualContactsCount() * CORE_PAGE_SIZE
-				/ normalizePageSize(view.contactsPageSize()),
-			write: value => actualContactsCount(value)
-		});
-		actualContactsCount.valueHasMutated?.();
-
-		const coreReloadContactList = view.reloadContactList.bind(view);
 		let previousSearch = view.search();
-
-		view.reloadContactList = (dropPagePosition = false) => {
-			const currentSearch = view.search(),
-				resetPage = dropPagePosition || currentSearch !== previousSearch,
-				coreRequest = remote.request;
-
-			previousSearch = currentSearch;
-
-			const adaptedRequest = function (action, callback, parameters, ...rest) {
-				if (ACTION === action && parameters) {
-					const pageSize = normalizePageSize(view.contactsPageSize()),
-						page = Math.max(1, Number(view.contactsPage()) || 1);
-					parameters = Object.assign({}, parameters, {
-						Offset: (page - 1) * pageSize,
-						Limit: pageSize
-					});
-				}
-				return coreRequest.call(this, action, callback, parameters, ...rest);
-			};
-
-			remote.request = adaptedRequest;
-			try {
-				return coreReloadContactList(resetPage);
-			} finally {
-				if (adaptedRequest === remote.request) {
-					remote.request = coreRequest;
+		view.search.subscribe(value => {
+			if (value !== previousSearch) {
+				previousSearch = value;
+				if (1 !== view.contactsPage()) {
+					// Core's own subscription has already requested the old page;
+					// this second request aborts it and correctly starts at page 1.
+					view.contactsPage(1);
+					view.reloadContactList(true);
 				}
 			}
-		};
-
-		// Core decides whether deletion emptied the last page using 50 rows. Adapt
-		// the count seen by that callback so the decision matches the chosen size.
-		if ('function' === typeof view.deleteCommand && view.deleteCommand.canExecute) {
-			const coreDeleteCommand = view.deleteCommand;
-			const adaptedDeleteCommand = (...args) => {
-				const coreRequest = remote.request;
-
-				const adaptedRequest = function (action, callback, parameters, ...rest) {
-					if (DELETE_ACTION === action && 'function' === typeof callback) {
-						const deletedCount = String(parameters?.uids || '')
-							.split(',')
-							.filter(Boolean).length,
-							coreCallback = callback;
-
-						callback = function (error, ...callbackArgs) {
-							if (error || !deletedCount) {
-								return coreCallback.call(this, error, ...callbackArgs);
-							}
-
-							const actualCount = Math.max(0, Number(actualContactsCount()) || 0),
-								pageSize = normalizePageSize(view.contactsPageSize()),
-								remainingCount = Math.max(0, actualCount - deletedCount),
-								remainingPages = Math.max(1, Math.ceil(remainingCount / pageSize)),
-								adaptedVisibleCount = remainingPages * CORE_PAGE_SIZE + deletedCount,
-								adaptedCount = adaptedVisibleCount * pageSize / CORE_PAGE_SIZE;
-
-							view.contactsCount(adaptedCount);
-							try {
-								return coreCallback.call(this, error, ...callbackArgs);
-							} finally {
-								view.contactsCount(actualCount);
-							}
-						};
-					}
-					return coreRequest.call(this, action, callback, parameters, ...rest);
-				};
-
-				remote.request = adaptedRequest;
-				try {
-					return coreDeleteCommand(...args);
-				} finally {
-					if (adaptedRequest === remote.request) {
-						remote.request = coreRequest;
-					}
-				}
-			};
-
-			adaptedDeleteCommand.canExecute = coreDeleteCommand.canExecute;
-			view.deleteCommand = adaptedDeleteCommand;
-		}
-
-		view.contactsPageSize.subscribe(value => {
-			const normalized = normalizePageSize(value);
-			if (normalized !== value) {
-				view.contactsPageSize(normalized);
-				return;
-			}
-			view.modalVisible() && view.reloadContactList(true);
 		});
-
-		// Recover if deleting the final contact leaves the selected page empty.
-		if ('function' === typeof view.contacts && 'function' === typeof view.contacts.loading) {
-			let recoveryPending = false;
-			const recoverEmptyPage = () => {
-				if (
-					!recoveryPending
-					&& view.modalVisible()
-					&& !view.contacts.loading()
-					&& !view.contacts().length
-					&& 1 < view.contactsPage()
-				) {
-					recoveryPending = true;
-					view.contactsPage(view.contactsPage() - 1);
-					view.reloadContactList();
-				}
-			};
-
-			view.contacts.subscribe(contacts => {
-				if (contacts.length) {
-					recoveryPending = false;
-				} else {
-					setTimeout(recoverEmptyPage, 250);
-				}
-			});
-			view.contacts.loading.subscribe(loading => !loading && recoverEmptyPage());
-			view.modalVisible.subscribe(visible => visible || (recoveryPending = false));
-		}
 
 		return true;
 	};
@@ -188,35 +125,36 @@
 		const footer = view.viewModelDom?.querySelector('.b-list-footer-toolbar'),
 			pager = footer?.querySelector('.footer-pager');
 
-		if (!footer || !pager || footer.querySelector('.contacts-page-size-select')) {
-			return !!footer;
+		if (!footer || !pager) {
+			return false;
 		}
 
-		const select = document.createElement('select'),
-			label = rl.i18n?.('CONTACTS_PAGE_SIZE/LABEL_PER_PAGE') || 'Contacts per page';
+		let select = footer.querySelector('.contacts-page-size-select');
+		if (!select) {
+			const label = rl.i18n?.('CONTACTS_PAGE_SIZE/LABEL_PER_PAGE')
+				|| 'Contacts per page';
 
-		select.className = 'contacts-page-size-select';
-		select.title = label;
-		select.setAttribute('aria-label', label);
-		PAGE_SIZES.forEach(pageSize => select.add(new Option(pageSize, pageSize)));
-		select.value = String(view.contactsPageSize());
-		select.addEventListener('change', () => view.contactsPageSize(
-			normalizePageSize(select.value)
-		));
+			select = document.createElement('select');
+			select.className = 'contacts-page-size-select';
+			select.title = label;
+			select.setAttribute('aria-label', label);
+			PAGE_SIZES.forEach(pageSize => select.add(new Option(pageSize, pageSize)));
+			select.addEventListener('change', () => {
+				selectedPageSize = normalizePageSize(select.value);
+				select.value = String(selectedPageSize);
+				view.contactsPage(1);
+				view.reloadContactList(true);
+			});
+			footer.insertBefore(select, pager);
+		}
 
-		footer.insertBefore(select, pager);
+		select.value = String(selectedPageSize);
 		return true;
 	};
 
-	addEventListener('rl-view-model.create', event => {
-		if (TEMPLATE_ID === event.detail?.viewModelTemplateID) {
-			enhanceView(event.detail);
-		}
-	});
-
 	addEventListener('rl-view-model', event => {
 		if (TEMPLATE_ID === event.detail?.viewModelTemplateID) {
-			if (enhanceView(event.detail)) {
+			if (prepareView(event.detail)) {
 				addSelector(event.detail) || warn('the contacts footer was not found');
 			} else {
 				warn('the contacts view model is incompatible');
@@ -224,4 +162,4 @@
 		}
 	});
 
-})(window.rl, window.ko);
+})(window.rl);
