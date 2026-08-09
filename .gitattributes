@@ -1,0 +1,4 @@
+# Normalize line endings to LF for this Linux-targeted plugin
+* text=auto eol=lf
+*.png binary
+*.jpg binary
