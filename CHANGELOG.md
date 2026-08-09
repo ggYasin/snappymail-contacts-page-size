@@ -3,6 +3,13 @@
 All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.2] - 2026-08-09
+
+### Fixed
+- Preserve SnappyMail's already-bound native paginator and update its page count
+  reactively, preventing an empty pagination `<nav>` when the popup view model is
+  enhanced after Knockout has built the dialog.
+
 ## [1.1] - 2026-08-09
 
 ### Fixed

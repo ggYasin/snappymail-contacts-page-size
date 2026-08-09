@@ -16,7 +16,7 @@ class ContactsPageSizePlugin extends \RainLoop\Plugins\AbstractPlugin
 		NAME        = 'Contacts Page Size',
 		AUTHOR      = 'Yasin Fadaee',
 		URL         = 'https://github.com/ggYasin/snappymail-contacts-page-size',
-		VERSION     = '1.1',
+		VERSION     = '1.2',
 		RELEASE     = '2026-08-09',
 		REQUIRED    = '2.27.0',
 		CATEGORY    = 'Contacts',

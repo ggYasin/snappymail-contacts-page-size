@@ -28,43 +28,6 @@
 		return PAGE_SIZES.includes(value) ? value : DEFAULT_PAGE_SIZE;
 	};
 
-	const paginatorItems = (currentPage, pageCount) => {
-		pageCount = Math.max(1, Number(pageCount) || 1);
-		currentPage = Math.min(pageCount, Math.max(1, Number(currentPage) || 1));
-
-		if (pageCount < 2) {
-			return [];
-		}
-
-		const pages = new Set([1, pageCount]);
-		for (let page = currentPage - 2; page <= currentPage + 2; ++page) {
-			if (0 < page && page <= pageCount) {
-				pages.add(page);
-			}
-		}
-
-		const result = [],
-			language = document.documentElement.lang,
-			sortedPages = Array.from(pages).sort((a, b) => a - b);
-		let previous = 0;
-
-		sortedPages.forEach(page => {
-			if (previous && 1 < page - previous) {
-				result.push({current: false, name: '…', title: '', value: 0});
-			}
-			const name = page.toLocaleString(language);
-			result.push({
-				current: page === currentPage,
-				name: name,
-				title: name,
-				value: page
-			});
-			previous = page;
-		});
-
-		return result;
-	};
-
 	const enhanceView = view => {
 		if (enhancedViews.has(view)) {
 			return true;
@@ -86,11 +49,17 @@
 		enhancedViews.add(view);
 		view.contactsPageSize = ko.observable(DEFAULT_PAGE_SIZE);
 
-		view.contactsPaginator?.dispose?.();
-		view.contactsPaginator = ko.pureComputed(() => paginatorItems(
-			view.contactsPage(),
-			Math.ceil(view.contactsCount() / normalizePageSize(view.contactsPageSize()))
-		));
+		// Preserve the paginator computed that SnappyMail's template is already
+		// bound to. Its page-count formula divides contactsCount() by the native
+		// 50, so expose an equivalent scaled count instead of replacing the
+		// computed after Knockout may already have captured it.
+		const actualContactsCount = view.contactsCount;
+		view.contactsCount = ko.pureComputed({
+			read: () => actualContactsCount() * CORE_PAGE_SIZE
+				/ normalizePageSize(view.contactsPageSize()),
+			write: value => actualContactsCount(value)
+		});
+		actualContactsCount.valueHasMutated?.();
 
 		const coreReloadContactList = view.reloadContactList.bind(view);
 		let previousSearch = view.search();
@@ -143,11 +112,12 @@
 								return coreCallback.call(this, error, ...callbackArgs);
 							}
 
-							const actualCount = Math.max(0, Number(view.contactsCount()) || 0),
+							const actualCount = Math.max(0, Number(actualContactsCount()) || 0),
 								pageSize = normalizePageSize(view.contactsPageSize()),
 								remainingCount = Math.max(0, actualCount - deletedCount),
 								remainingPages = Math.max(1, Math.ceil(remainingCount / pageSize)),
-								adaptedCount = remainingPages * CORE_PAGE_SIZE + deletedCount;
+								adaptedVisibleCount = remainingPages * CORE_PAGE_SIZE + deletedCount,
+								adaptedCount = adaptedVisibleCount * pageSize / CORE_PAGE_SIZE;
 
 							view.contactsCount(adaptedCount);
 							try {
