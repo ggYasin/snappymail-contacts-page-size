@@ -7,7 +7,8 @@
 		DELETE_ACTION = 'ContactsDelete',
 		CORE_PAGE_SIZE = 50,
 		DEFAULT_PAGE_SIZE = 50,
-		PAGE_SIZES = Object.freeze([25, 50, 100, 250, 500, 1000]);
+		PAGE_SIZES = Object.freeze([25, 50, 100, 250, 500, 1000]),
+		enhancedViews = new WeakSet();
 
 	if (!rl || !ko) {
 		console.warn('Contacts Page Size: SnappyMail frontend API is unavailable');
@@ -64,43 +65,25 @@
 		return result;
 	};
 
-	const template = document.getElementById(TEMPLATE_ID),
-		footer = template?.content?.querySelector('.b-list-footer-toolbar');
-
-	if (!footer) {
-		warn(`${TEMPLATE_ID} template was not found`);
-		return;
-	}
-
-	if (!footer.querySelector('.contacts-page-size-control')) {
-		const control = document.createElement('label');
-		control.className = 'contacts-page-size-control';
-		control.innerHTML = `
-			<span data-i18n="CONTACTS_PAGE_SIZE/LABEL_PER_PAGE"></span>
-			<select data-bind="options: contactsPageSizeOptions, value: contactsPageSize"
-				data-i18n="[aria-label]CONTACTS_PAGE_SIZE/LABEL_PER_PAGE"></select>`;
-		footer.prepend(control);
-	}
-
-	addEventListener('rl-view-model.create', event => {
-		const view = event.detail;
-		if (TEMPLATE_ID !== view?.viewModelTemplateID) {
-			return;
+	const enhanceView = view => {
+		if (enhancedViews.has(view)) {
+			return true;
 		}
 
+		const remote = rl.app?.Remote;
 		if (
-			'function' !== typeof view.reloadContactList
+			TEMPLATE_ID !== view?.viewModelTemplateID
+			|| 'function' !== typeof view.reloadContactList
 			|| 'function' !== typeof view.contactsPage
 			|| 'function' !== typeof view.contactsCount
 			|| 'function' !== typeof view.search
-			|| 'function' !== typeof view.contacts
-			|| 'function' !== typeof rl.app?.Remote?.request
+			|| 'function' !== typeof view.modalVisible
+			|| 'function' !== typeof remote?.request
 		) {
-			warn('the contacts view model is incompatible');
-			return;
+			return false;
 		}
 
-		view.contactsPageSizeOptions = PAGE_SIZES;
+		enhancedViews.add(view);
 		view.contactsPageSize = ko.observable(DEFAULT_PAGE_SIZE);
 
 		view.contactsPaginator?.dispose?.();
@@ -115,7 +98,6 @@
 		view.reloadContactList = (dropPagePosition = false) => {
 			const currentSearch = view.search(),
 				resetPage = dropPagePosition || currentSearch !== previousSearch,
-				remote = rl.app.Remote,
 				coreRequest = remote.request;
 
 			previousSearch = currentSearch;
@@ -142,14 +124,12 @@
 			}
 		};
 
-		// Core decides whether deletion emptied the last page using its hardcoded
-		// page size. Briefly adapt the count seen by that callback so its existing
-		// page-decrement behavior remains correct for every selectable size.
+		// Core decides whether deletion emptied the last page using 50 rows. Adapt
+		// the count seen by that callback so the decision matches the chosen size.
 		if ('function' === typeof view.deleteCommand && view.deleteCommand.canExecute) {
 			const coreDeleteCommand = view.deleteCommand;
 			const adaptedDeleteCommand = (...args) => {
-				const remote = rl.app.Remote,
-					coreRequest = remote.request;
+				const coreRequest = remote.request;
 
 				const adaptedRequest = function (action, callback, parameters, ...rest) {
 					if (DELETE_ACTION === action && 'function' === typeof callback) {
@@ -203,32 +183,75 @@
 			view.modalVisible() && view.reloadContactList(true);
 		});
 
-		// The core deletion calculation still assumes 50 rows. If the final row on
-		// a larger page is deleted, recover from the now-empty page automatically.
-		let recoveryPending = false;
-		const recoverEmptyPage = () => {
-			if (
-				!recoveryPending
-				&& view.modalVisible()
-				&& !view.contacts.loading()
-				&& !view.contacts().length
-				&& 1 < view.contactsPage()
-			) {
-				recoveryPending = true;
-				view.contactsPage(view.contactsPage() - 1);
-				view.reloadContactList();
-			}
-		};
+		// Recover if deleting the final contact leaves the selected page empty.
+		if ('function' === typeof view.contacts && 'function' === typeof view.contacts.loading) {
+			let recoveryPending = false;
+			const recoverEmptyPage = () => {
+				if (
+					!recoveryPending
+					&& view.modalVisible()
+					&& !view.contacts.loading()
+					&& !view.contacts().length
+					&& 1 < view.contactsPage()
+				) {
+					recoveryPending = true;
+					view.contactsPage(view.contactsPage() - 1);
+					view.reloadContactList();
+				}
+			};
 
-		view.contacts.subscribe(contacts => {
-			if (contacts.length) {
-				recoveryPending = false;
+			view.contacts.subscribe(contacts => {
+				if (contacts.length) {
+					recoveryPending = false;
+				} else {
+					setTimeout(recoverEmptyPage, 250);
+				}
+			});
+			view.contacts.loading.subscribe(loading => !loading && recoverEmptyPage());
+			view.modalVisible.subscribe(visible => visible || (recoveryPending = false));
+		}
+
+		return true;
+	};
+
+	const addSelector = view => {
+		const footer = view.viewModelDom?.querySelector('.b-list-footer-toolbar'),
+			pager = footer?.querySelector('.footer-pager');
+
+		if (!footer || !pager || footer.querySelector('.contacts-page-size-select')) {
+			return !!footer;
+		}
+
+		const select = document.createElement('select'),
+			label = rl.i18n?.('CONTACTS_PAGE_SIZE/LABEL_PER_PAGE') || 'Contacts per page';
+
+		select.className = 'contacts-page-size-select';
+		select.title = label;
+		select.setAttribute('aria-label', label);
+		PAGE_SIZES.forEach(pageSize => select.add(new Option(pageSize, pageSize)));
+		select.value = String(view.contactsPageSize());
+		select.addEventListener('change', () => view.contactsPageSize(
+			normalizePageSize(select.value)
+		));
+
+		footer.insertBefore(select, pager);
+		return true;
+	};
+
+	addEventListener('rl-view-model.create', event => {
+		if (TEMPLATE_ID === event.detail?.viewModelTemplateID) {
+			enhanceView(event.detail);
+		}
+	});
+
+	addEventListener('rl-view-model', event => {
+		if (TEMPLATE_ID === event.detail?.viewModelTemplateID) {
+			if (enhanceView(event.detail)) {
+				addSelector(event.detail) || warn('the contacts footer was not found');
 			} else {
-				setTimeout(recoverEmptyPage, 250);
+				warn('the contacts view model is incompatible');
 			}
-		});
-		view.contacts.loading.subscribe(loading => !loading && recoverEmptyPage());
-		view.modalVisible.subscribe(visible => visible || (recoveryPending = false));
+		}
 	});
 
 })(window.rl, window.ko);

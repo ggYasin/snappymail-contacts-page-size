@@ -5,15 +5,15 @@ contacts are shown on each page of the contacts popup.**
 
 SnappyMail normally requests 50 contacts at a time, and that number is hardcoded
 in the frontend rather than exposed in Admin settings. This plugin adds a compact
-**Per page** selector beside the existing paginator, without modifying SnappyMail
-core files.
+page-size selector beside the existing paginator, without modifying SnappyMail core
+files.
 
 ## How it works
 
 When SnappyMail creates the contacts popup (`dialog#V-PopupsContacts`), the plugin:
 
-1. **Adds a page-size selector** with choices for 25, 50, 100, 250, 500, or 1000
-   contacts.
+1. **Adds a page-size selector** beside the pagination links, with choices for 25,
+   50, 100, 250, 500, or 1000 contacts.
 2. **Updates the paginator** using the selected size and the total contact count.
 3. **Adjusts the existing `Contacts` request** so its `Offset` and `Limit` match the
    selected page and page size.
@@ -54,7 +54,7 @@ Or download and drop the folder in as `contacts-page-size/`. Then:
 
 1. **Admin → Extensions** → enable **Contacts Page Size**.
 2. Refresh SnappyMail in the browser.
-3. Open **Contacts** and use the **Per page** selector beside the paginator.
+3. Open **Contacts** and use the page-size selector beside the paginator.
 
 The plugin folder may need to be owned by the web-server user (match the other
 plugins).
